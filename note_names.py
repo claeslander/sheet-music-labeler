@@ -429,6 +429,12 @@ def in_key_order(signs):
     return True
 
 
+def opens_key(signs):
+    """Whether the signs are a whole key signature: in order, and from the first sharp (F) or flat (B) on."""
+    first = next(((letter, alter) for letter, alter in signs if alter), None)
+    return first in ((SHARP_ORDER[0], 1), (SHARP_ORDER[-1], -1)) and in_key_order(signs)
+
+
 def clef_bottom(staff, clef):
     """Diatonic step of the staff's bottom line after this clef (None after a percussion or tab
     clef). The clef's reference point sits on the line it names: G4, F3 or C4."""
@@ -570,6 +576,11 @@ def analyse_page(page, carry=None):
     unknown = [g for g in glyphs if g["g"] == "unknown"]
     glyphs = [g for g in glyphs if g["g"] != "unknown"]
 
+    # two voices on one notehead can each print its accidental, exactly on top of each other: that is one sign
+    printed = set()
+    glyphs = [g for g in glyphs if g["g"] not in ACCIDENTALS
+              or (sign := (g["g"], round(g["x"], 1), round(g["y"], 1))) not in printed and not printed.add(sign)]
+
     per_staff = [[] for _ in staves]
     ledgers = ledger_lines(page)
     for g in sorted(glyphs, key=lambda g: g["g"] not in NOTEHEADS):  # noteheads first
@@ -634,7 +645,19 @@ def analyse_page(page, carry=None):
                    if any(ACCIDENTALS[g["g"]] for g in run) and not any(map(on_note, run))
                    and in_key_order(signs(bottom, run))
                    for g in run}
-        key_sig |= key_changes(items, heads, staff)
+        # A line can open with one clef and change to another before its first note. LilyPond then
+        # prints the key signature where it belongs in the second clef: read it in that one.
+        key_clef = {}  # id of a sign -> bottom line of the clef it is written in, if not the clef before it
+        for (bottom, run), (following, _) in zip(runs, runs[1:]):
+            if (any(ACCIDENTALS[g["g"]] for g in run) and None not in (bottom, following) and not any(map(on_note, run))
+                    and not opens_key(signs(bottom, run)) and opens_key(signs(following, run))):
+                key_clef.update({id(g): following for g in run})
+        key_sig |= key_changes(items, heads, staff) | key_clef.keys()
+
+        # a sign on no note, somewhere after the first one, is a key signature of one sign only straight after a barline
+        lost = lambda g: bool(heads) and g["x"] > heads[0]["x"] and not (
+            0 <= step_of(staff, g["y"]) <= 9 and any(0 < g["x"] - x < 2.5 * staff["sp"] for x in bar_xs)
+            and not any(0 < h["x"] - g["x"] < 2 * staff["sp"] for h in heads))
 
         # attach each other accidental to the closest note to its right on the same line/space
         # that has none yet (two signs before two notes on one line, a ♮ and a ♭ in two voices,
@@ -648,8 +671,8 @@ def analyse_page(page, carry=None):
                 cands = [n for n in heads if 0 < n["x"] - g["x"] < 30 and step_of(staff, n["y"]) == g["step"]
                          and small(n) == small(g) and "acc" not in n]
                 g["note"] = min(cands, key=lambda n: n["x"]) if cands else None
-                if g["note"] is None and small(g):
-                    g["note"] = False  # a small sign on no small note belongs to an ornament
+                if g["note"] is None and (small(g) or lost(g)):
+                    g["note"] = False  # of an ornament, or of a note we did not match: it changes no key
                 if g["note"]:
                     g["note"]["acc"] = ACCIDENTALS[g["g"]]
 
@@ -678,7 +701,7 @@ def analyse_page(page, carry=None):
                 bottom = clef_bottom(staff, g)
             elif g["g"] in ACCIDENTALS and g["note"] is None and bottom is not None:
                 # a free-standing accidental belongs to a key signature (applies to every octave)
-                key[(bottom + g["step"]) % 7] = ACCIDENTALS[g["g"]]
+                key[(key_clef.get(id(g), bottom) + g["step"]) % 7] = ACCIDENTALS[g["g"]]
             elif g["g"] in NOTEHEADS and bottom is not None:
                 diatonic = bottom + step_of(staff, g["y"])
                 if "acc" in g:
