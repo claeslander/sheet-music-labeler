@@ -348,6 +348,8 @@ def music_glyphs(page, staves):
             if kind:
                 out.append({"g": kind, "x": origin[0], "y": origin[1], "size": span["size"], "x1": bbox[2],
                             "w": prof.get("head_w", NOTEHEAD_W) * span["size"]})
+    if not out and not unknown and not page.get_fonts():
+        out = path_glyphs(page, staves)
     for name, spans in unknown.items():
         subsets = [(xref, ext) for xref, ext in fonts[name] if ext != "n/a"]  # n/a: Type3, no font program
         if not subsets:
@@ -364,6 +366,17 @@ def music_glyphs(page, staves):
                 chars[max(fit or subsets, key=lambda s: sizes[s[0]])].append((span, ch))
         for subset, uses in chars.items():
             out += shape_glyphs(page, subset, uses, staves)
+    return out
+
+
+def path_glyphs(page, staves):
+    """The music symbols of a page that draws them as shapes instead of with a font."""
+    sp = sorted(s["sp"] for s in staves)[len(staves) // 2]
+    out = []
+    for kind, x, y, (x0, y0, x1, y1) in glyph_shapes.classify_drawings(drawings(page), sp):
+        # a font draws a normal notehead about one staff space high, at font size 4 staff spaces
+        size = 4 * sp * (min(1.0, (y1 - y0) / sp / 1.05) if kind == "notehead" else 1)
+        out.append({"g": kind, "x": x, "y": y, "size": size, "x1": x1, "w": x1 - x0, "top": y0, "bottom": y1})
     return out
 
 
@@ -865,6 +878,20 @@ def draw_legend(page, count):
     return pymupdf.Rect(x - 2, y - fs, x + font.text_length(text, fs) + 2, y + fs * 0.35)
 
 
+def normal_size(doc):
+    """Pages far bigger than paper (macOS "Print to PDF" can make them five times A4), drawn at
+    A4 width: the thresholds in points that tell staff lines and stems from other shapes assume
+    a page of paper size."""
+    if all(p.rect.width < 1200 for p in doc):
+        return doc
+    out = pymupdf.open()
+    for p in doc:
+        f = 595 / p.rect.width if p.rect.width >= 1200 else 1
+        page = out.new_page(width=p.rect.width * f, height=p.rect.height * f)
+        page.show_pdf_page(page.rect, doc, p.number)
+    return out
+
+
 def annotate(src, dst, style="letters", color="red", fontsize=5.4, edits=None, labels=None, legend=True):
     """Label every page of `src` into `dst`. Returns (notes, notes still marked orange).
 
@@ -876,6 +903,7 @@ def annotate(src, dst, style="letters", color="red", fontsize=5.4, edits=None, l
     doc = pymupdf.open(src)
     if doc.needs_pass:
         raise UnsupportedPDF("this PDF needs a password to open")
+    doc = normal_size(doc)
     names = SOLFEGE if style == "solfege" else LETTERS
     rgb = color_rgb(color)
     total, unsure, carry = 0, 0, {}

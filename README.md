@@ -126,7 +126,7 @@ flowchart TB
 
     subgraph exact["Exact reader: note_names.py"]
         direction TB
-        e1["Read symbols and staff lines<br/>(PyMuPDF)"] --> e2["Draw the embedded music font<br/>(fontTools)"]
+        e1["Read symbols and staff lines<br/>(PyMuPDF)"] --> e2["Draw the embedded music font (fontTools),<br/>or the symbols the PDF draws as shapes"]
         e2 --> e3["Recognise symbols by shape<br/>(OpenCV, 767 reference symbols)"]
         e3 --> e4["Name the notes<br/>clef, key, accidentals, ties"]
     end
@@ -142,7 +142,7 @@ flowchart TB
     end
 
     pdf --> e1
-    pdf -. "no music font" .-> s1
+    pdf -. "no music symbols found" .-> s1
     scan --> s1
     e4 --> out["Labelled PDF<br/>(PyMuPDF)"]
     s5 -- "yes: your colour" --> out
@@ -155,8 +155,8 @@ Note names follow the notation exactly as written: the letter comes from the lin
 
 | | `note_names.py`: exact | `omr_label.py`: scans and photos |
 |---|---|---|
-| Works on | PDFs exported from notation software: MuseScore, Sibelius, Finale, Dorico, LilyPond, NoteWorthy, capella, Guitar Pro and others, also through "Print to PDF" | any image of a score |
-| How | recognises the symbols of the music font embedded in the PDF by their shapes, and reads their exact positions | the local [homr](https://github.com/liebharc/homr) OMR model, checked by independent readings (see below) |
+| Works on | PDFs exported from notation software: MuseScore, Sibelius, Finale, Dorico, LilyPond, NoteWorthy, capella, Guitar Pro and others, also through "Print to PDF", even when that turns the symbols into plain shapes | any image of a score |
+| How | recognises the music symbols in the PDF by their shapes, and reads their exact positions | the local [homr](https://github.com/liebharc/homr) OMR model, checked by independent readings (see below) |
 | Speed | well under a second per page | about 10-25 s per page on a CPU, about 25 s with Audiveris (restyling is instant) |
 | Test piece (Rachmaninoff, Élégie op. 3 no. 1, 1,869 notes) | every note | 97.4% of notes named right, 7% marked orange, no unmarked name wrong (as a photo: 97.7%, 8% marked) |
 
@@ -164,7 +164,7 @@ The app tries the exact reader first and falls back to OMR automatically.
 
 ### How the exact reader knows the symbols
 
-Every notation program draws music symbols as characters of a music font, and embeds that font in the PDF. Names and character codes differ per program (and "Print to PDF" hides the names), but the shapes don't: a sharp looks like a sharp in every font. So the reader draws each character the PDF uses from the embedded font and compares it with the same symbols in nine known music fonts (Bravura, Leland, Petaluma, Gootville, MuseJazz, Finale Maestro, Finale Broadway, and the Emmentaler of MuseScore and of LilyPond). A symbol also has to have the right size for what it resembles, measured in staff spaces: that keeps rests, flags, digits and the like from passing for noteheads or accidentals. The comparison also tells where a symbol's reference point lies, so clefs are placed on their line: treble, bass, alto, tenor and other C clefs all work. A clef in a style unlike any known font is still recognised by its size and position at the start of a line.
+Every notation program draws music symbols as characters of a music font, and embeds that font in the PDF. Names and character codes differ per program (and "Print to PDF" hides the names), but the shapes don't: a sharp looks like a sharp in every font. Some PDF printers (macOS "Print to PDF", for one) go further and turn every symbol into a plain filled shape, with no font left; the reader then cuts those shapes into separate symbols (a hole belongs to the outline around it) and compares them in the same way. So the reader draws each character the PDF uses from the embedded font, or each symbol drawn as a shape, and compares it with the same symbols in nine known music fonts (Bravura, Leland, Petaluma, Gootville, MuseJazz, Finale Maestro, Finale Broadway, and the Emmentaler of MuseScore and of LilyPond). A symbol also has to have the right size for what it resembles, measured in staff spaces: that keeps rests, flags, digits and the like from passing for noteheads or accidentals. The comparison also tells where a symbol's reference point lies, so clefs are placed on their line: treble, bass, alto, tenor and other C clefs all work. A clef in a style unlike any known font is still recognised by its size and position at the start of a line.
 
 Measured on 12 pieces (piano music, songs, string quartets with alto and tenor clefs; 14,383 notes) engraved by MuseScore in each of its 8 music fonts, against the MusicXML they came from: 5 to 9 notes named wrong per font, 99.95% right. With a font left out of the known ones, so it has to be recognised from the others alone, 99.3% (Petaluma) and 99.25% (MuseJazz, a handwritten style) are still right. Ties carry an accidental over the barline (and over a line break), and a note high above or below its staff is given to the staff its ledger lines lead to.
 
@@ -184,7 +184,7 @@ Before reading, uneven light (a photo, a shadow, a yellowed page) is evened out,
 
 ## Limits
 
-- A PDF that draws its notes as plain shapes rather than as characters of a font (some PDF printer drivers, SCORE, MusiXTeX) is read by OMR, like a scan. A PDF that mixes exported pages with scanned ones gets names on the exported pages only.
+- A PDF that draws its notes as plain shapes rather than as characters of a font (macOS "Print to PDF", some other PDF printer drivers) is read the same way: the shapes are cut into separate symbols and compared with the reference symbols. This is newer and less tested than reading fonts. A PDF with no vector music at all goes to OMR, like a scan. A PDF that mixes exported pages with scanned ones gets names on the exported pages only.
 - In music without barlines (Satie's Gnossiennes, for example) an accidental is taken to last until the end of the line, but editions differ (LilyPond hides barlines and still resets accidentals at them), so the exact reader marks the notes where that matters orange too.
 - OMR misses clef changes in the middle of a line. Those notes get marked orange.
 - Double sharps and flats in scans are often read as single ones, and marked orange.

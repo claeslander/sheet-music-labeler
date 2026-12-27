@@ -290,3 +290,93 @@ def classify_font(data, kind, glyphs, main=None):
             out[ck] = (None, 0, 0, box[2] - box[0], box, kind_ if score >= 0.35 else None)
         music += max(score, other) >= MUSIC_SCORE
     return out, music / max(1, len(glyphs))
+
+
+def _contours(drawing, steps=6):
+    """The closed outlines of a filled vector drawing, as lists of (x, y) page points."""
+    out, cur, last = [], [], None
+    for it in drawing["items"]:
+        op = it[0]
+        if op == "re":
+            r = it[1]
+            out.append([(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)])
+            continue
+        if op == "qu":
+            q = it[1]
+            out.append([(p.x, p.y) for p in (q.ul, q.ur, q.lr, q.ll)])
+            continue
+        start = it[1]
+        if last is None or abs(start.x - last.x) > 0.01 or abs(start.y - last.y) > 0.01:
+            if len(cur) > 2:
+                out.append(cur)
+            cur = [(start.x, start.y)]
+        if op == "l":
+            cur.append((it[2].x, it[2].y))
+            last = it[2]
+        elif op == "c":
+            p0, p1, p2, p3 = it[1:5]
+            for i in range(1, steps + 1):
+                t = i / steps
+                a, b, c, d = (1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3
+                cur.append((a * p0.x + b * p1.x + c * p2.x + d * p3.x, a * p0.y + b * p1.y + c * p2.y + d * p3.y))
+            last = p3
+    if len(cur) > 2:
+        out.append(cur)
+    return out
+
+
+_shape_cache = {}
+
+
+def classify_drawings(drawings, sp):
+    """Music symbols in a PDF that draws them as filled shapes rather than with a font (as
+    "Print to PDF" on macOS does). Outlines are grouped into symbols (an outline whose centre
+    lies inside another is its hole), each drawn at PX pixels per staff space (sp: staff space
+    in points) and compared with the reference glyphs. Returns (kind, x, y, ink box) with the
+    symbol's reference point, in page points."""
+    out = []
+    for d in drawings:
+        if d["type"] != "f":
+            continue
+        cs = [np.array(c, np.float64) for c in _contours(d)]
+        boxes = [(c[:, 0].min(), c[:, 1].min(), c[:, 0].max(), c[:, 1].max()) for c in cs]
+        parent = list(range(len(cs)))
+        order = sorted(range(len(cs)), key=lambda i: (boxes[i][2] - boxes[i][0]) * (boxes[i][3] - boxes[i][1]))
+        for k, i in enumerate(order):  # the smallest outline around this one's centre is its parent
+            b = boxes[i]
+            cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+            for j in order[k + 1:]:
+                B = boxes[j]
+                if (B[0] <= b[0] and B[1] <= b[1] and B[2] >= b[2] and B[3] >= b[3] and B[3] - B[1] < 12 * sp
+                        and cv2.pointPolygonTest(cs[j].astype(np.float32), (cx, cy), False) > 0):
+                    parent[i] = j
+                    break
+        root = lambda i: i if parent[i] == i else root(parent[i])
+        groups = {}
+        for i in range(len(cs)):
+            groups.setdefault(root(i), []).append(i)
+        for top, members in groups.items():
+            x0, y0, x1, y1 = boxes[top]
+            w, h = (x1 - x0) / sp, (y1 - y0) / sp
+            if w > 12 or h > 12 or w < 0.25 or h < 0.25:
+                continue
+            # outlines relative to the bottom left of the ink, y up, in staff spaces
+            rel = [np.stack([(cs[i][:, 0] - x0) / sp, (y1 - cs[i][:, 1]) / sp], 1) for i in members]
+            key = tuple(np.round(np.concatenate(rel)[::3], 1).ravel())
+            if key not in _shape_cache:
+                best = None
+                for grow in (1, 1.45):  # grace notes and cue-sized accidentals at the normal size too
+                    r = _render([c.tolist() for c in rel], PX * grow)
+                    if r is None:
+                        break
+                    img, ox, oy = r
+                    (kind, score, dx, dy), other = classify_image(img, ox, oy)
+                    if kind and score >= STRICT.get(kind, MIN_SCORE) and score >= other + MARGIN:
+                        best = (kind, dx / (PX * grow), dy / (PX * grow))
+                        break
+                _shape_cache[key] = best
+            best = _shape_cache[key]
+            if best:
+                kind, dx, dy = best
+                out.append((kind, x0 + dx * sp, y1 + dy * sp, (x0, y0, x1, y1)))
+    return out

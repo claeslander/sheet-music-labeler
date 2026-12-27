@@ -60,6 +60,11 @@ def key_alter(letter, fifths):
     return (1 if fifths > 0 else -1) if letter in order[:abs(fifths)] else 0
 
 
+def staff_step(el):
+    """The symbol's staff position in whole steps; Audiveris gives some as a fraction ("-12.2")."""
+    return round(float(el.get("pitch")))
+
+
 def centre(el):
     b = el.find("bounds")
     x, y, w, h = (float(b.get(k)) for k in "xywh")
@@ -102,12 +107,12 @@ def read_sheet(xml, carry):
                     measure = {}  # accidentals last until the barline
                 elif tag == "clef" and shape[:1] in CLEF_REF:
                     clef = (CLEF_REF[shape[0]] + (7 if "8VA" in shape else -7 if "8VB" in shape else 0),
-                            int(el.get("pitch")))
+                            staff_step(el))
                 elif tag == "key":
                     fifths = int(el.get("fifths", 0))  # KEY_CANCEL (naturals) has none
                 elif tag == "head" and clef:
                     ref, ref_pitch = clef
-                    diatonic = ref + ref_pitch - int(el.get("pitch"))  # Audiveris pitch counts downwards
+                    diatonic = ref + ref_pitch - staff_step(el)  # Audiveris pitch counts downwards
                     if el.get("id") in attached:
                         measure[diatonic] = attached[el.get("id")]
                     x, y, w, h = centre(el)
