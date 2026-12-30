@@ -367,8 +367,9 @@ def music_glyphs(page, staves):
         fonts[re.sub(r"-Identity-[HV]$", "", basefont.split("+")[-1])].append((xref, ext))
     names = {name: cff_glyph_names(page.parent.extract_font(subsets[0][0])[3]) for name, subsets in fonts.items()
              if (font_profile(name) or {}).get("glyph_names") and subsets[0][1] == "cff"}
-    out, unknown = [], defaultdict(list)
+    out, unknown, equals = [], defaultdict(list), []
     for span in page.get_texttrace():
+        equals += [(origin[1], bbox[0], bbox[2]) for code, _, origin, bbox in span["chars"] if code == ord("=")]
         name = span["font"].split("+")[-1]  # some writers name fonts "CIDFont+F1"
         prof = font_profile(name)
         if prof is None:
@@ -389,6 +390,7 @@ def music_glyphs(page, staves):
                             "w": prof.get("head_w", NOTEHEAD_W) * span["size"]})
     if not out and not unknown and not page.get_fonts():
         out = path_glyphs(page, staves)
+    out = without_tempo_marks(out, equals)  # only LilyPond draws them with the noteheads of the music
     for name, spans in unknown.items():
         subsets = [(xref, ext) for xref, ext in fonts[name] if ext != "n/a"]  # n/a: Type3, no font program
         if not subsets:
@@ -406,6 +408,25 @@ def music_glyphs(page, staves):
         for subset, uses in chars.items():
             out += shape_glyphs(page, subset, uses, staves)
     return out
+
+
+def without_tempo_marks(glyphs, equals):
+    """The glyphs without the notes of a tempo mark (a note = 120) or of a rule for the rhythm (two notes = a triplet)."""
+    drop = set()
+    heads = [g for g in glyphs if g["g"] in NOTEHEADS] if equals else []
+    for y, x0, x1 in equals:
+        near = [h for h in heads if abs(h["y"] - y) < 0.8 * h["w"] and 0 < x0 - h["x"] < 5 * h["w"]]
+        if not near:
+            continue
+        height = max(near, key=lambda h: h["x"])["y"]
+        line = [h for h in heads if abs(h["y"] - height) < 0.1 * h["w"]]  # the notes of the sign all stand at one height
+        for at, side in ((x0, [h for h in line if h["x"] < x0]), (x1, [h for h in line if h["x"] > x1])):
+            for h in sorted(side, key=lambda h: abs(h["x"] - at)):  # from the sign outwards, as long as they stand close
+                if abs(h["x"] - at) > 5 * h["w"]:
+                    break
+                drop.add(id(h))
+                at = h["x"]
+    return [g for g in glyphs if id(g) not in drop]
 
 
 def path_glyphs(page, staves):
@@ -621,6 +642,7 @@ def analyse_page(page, carry=None):
     if not any(g["g"] in NOTEHEADS for g in glyphs):
         return [], []
     carry = {} if carry is None else carry
+    signs_out = carry.setdefault("signs", [])  # the clefs and keys, for whoever wants to write the music down
     bars = find_barlines(page, staves, [g for g in glyphs if g["g"] in NOTEHEADS])
     positions = find_systems(page, staves)
     usual_sp = sorted(st["sp"] for st in staves)[len(staves) // 2]
@@ -689,7 +711,8 @@ def analyse_page(page, carry=None):
             if g["g"] in CLEFS and not any(h["x"] < g["x"] for h in heads):
                 last, gap = g["x"], 5 * staff["sp"]  # first sign: within a few spaces of the clef
                 runs.append((clef_bottom(staff, g), []))
-            elif g["g"] in ACCIDENTALS and last is not None and 0 < g["x"] - last < gap:
+            elif (g["g"] in ACCIDENTALS and last is not None and 0 < g["x"] - last < gap
+                  and not (g["g"] == "natural" and any((step_of(staff, o["y"]) - step_of(staff, g["y"])) % 7 == 0 for o in runs[-1][1]))):  # takes nothing back at once
                 runs[-1][1].append(g)
                 last, gap = g["x"], 1.6 * staff["sp"]  # next signs: about one space apart
             else:
@@ -718,6 +741,9 @@ def analyse_page(page, carry=None):
 
         # A key signature of one sign after a barline: it stands by itself, further from the first note than an
         # accidental does, and is the first sharp (F) or flat (B), or a natural that cancels one.
+        # (or the other staff of the system has the same sign right above or below it, when the bar line is a dashed one)
+        beside = [per_staff[k] for k in (i - 1, i + 1) if 0 <= k < len(staves) and positions[k] - pos == k - i]
+        twin = lambda g: any(o["g"] == g["g"] and abs(o["x"] - g["x"]) < 0.3 * staff["sp"] for row in beside for o in row)
         bottom, first = None, (SHARP_ORDER[0], SHARP_ORDER[-1])
         for g in items:
             if g["g"] in CLEFS:
@@ -725,7 +751,7 @@ def analyse_page(page, carry=None):
             elif g["g"] in ACCIDENTALS and bottom is not None and heads and g["x"] > heads[0]["x"] and not small(g):
                 step, alter = step_of(staff, g["y"]), ACCIDENTALS[g["g"]]
                 if ((bottom + step) % 7 in {1: first[:1], -1: first[1:], 0: first}.get(alter, ()) and 0 <= step <= 9
-                        and any(0 < g["x"] - x < 2.5 * staff["sp"] for x in bar_xs)
+                        and (any(0 < g["x"] - x < 2.5 * staff["sp"] for x in bar_xs) or twin(g))
                         and not any(0 < h["x"] - g["x"] < 2.5 * staff["sp"] for h in heads)
                         and not any(o is not g and o["g"] in ACCIDENTALS and abs(o["x"] - g["x"]) < 4 * staff["sp"] for o in items)):
                     key_sig.add(id(g))
@@ -739,24 +765,32 @@ def analyse_page(page, carry=None):
                 if id(g) in key_sig:
                     g["note"] = None
                     continue
-                # close by, or further off (left of a spread chord with many accidentals) with no other note in between
+                # close by, or further off in a column of accidentals beside a chord, with no other note or barline in between
                 nearest = min((h["x"] for h in heads if h["x"] > g["x"]), default=0)
+                column = not any(g is o for _, run in runs for o in run) and any(o["g"] in ACCIDENTALS and o is not g and abs(o["x"] - g["x"]) < 3 * staff["sp"] and 0 < nearest - o["x"] < 8 * staff["sp"] for o in items)
                 cands = [n for n in heads if (0 < n["x"] - g["x"] < 6 * staff["sp"]
-                                              or 0 < n["x"] - g["x"] < 10 * staff["sp"] and n["x"] - nearest < 1.2 * n["w"])
+                                              or column and 0 < n["x"] - g["x"] < 10 * staff["sp"] and n["x"] - nearest < 1.2 * n["w"]
+                                              and not any(g["x"] < x < n["x"] for x in bar_xs))
                          and step_of(staff, n["y"]) == g["step"] and small(n) == small(g) and "acc" not in n
-                         and not any(o["g"] in CLEFS and g["x"] < o["x"] < n["x"] for o in items)]
+                         and not any(o["g"] in CLEFS and g["x"] + 0.7 * staff["sp"] < o["x"] < n["x"] for o in items)]
                 g["note"] = min(cands, key=lambda n: n["x"]) if cands else None
+                # a natural right before the sharp or flat of the same note takes one of two signs away: the second one counts
+                if g["g"] == "natural" and cands and sum(n["x"] - g["note"]["x"] < 1.3 * n["w"] for n in cands) == 1 and any(
+                        ACCIDENTALS.get(o["g"]) and step_of(staff, o["y"]) == g["step"] and 0 < o["x"] - g["x"] < 1.6 * staff["sp"]
+                        and not any(g["x"] < h["x"] < o["x"] for h in heads) for o in items):
+                    g["note"] = False
                 if g["note"] is None and (small(g) or lost(g)):
                     g["note"] = False  # of an ornament, or of a note we did not match: it changes no key
                 if g["note"]:
                     g["note"]["acc"] = ACCIDENTALS[g["g"]]
+                    g["note"]["acc_x"] = g["x"]
 
         # Without barlines it is unclear how long an accidental lasts: to the end of the line,
         # or shorter (LilyPond hides barlines but still resets accidentals at them). It is kept
         # to the end of the line, but marked on notes other than one repeated straight after.
         barless = bool(heads) and not inside and not closed(bar_xs, heads)
         # the line's opening barline doesn't end a bar that continues from the line before
-        bottom, key = None, {}
+        bottom, key, key_sign = None, {}, None
         bar_i = sum(heads[0]["x"] > x for x in bar_xs) if heads else 0
         measure = dict(carry.get(pos, {}))
         chord_x, chord, prev_chord = None, {}, {}  # diatonic -> marked
@@ -767,9 +801,10 @@ def analyse_page(page, carry=None):
         chord_end = lambda n: max(h["x"] + h["w"] for h in heads if 0 <= h["x"] - n["x"] < 1.2 * n["w"])
         tie_from = lambda t, n: (n["x"] - 0.3 * sp <= t[0] <= chord_end(n) + 1.2 * sp
                                  and abs(t[1] - n["y"]) < 1.2 * sp)
-        chord_start = lambda n: min(h["x"] for h in heads if 0 <= n["x"] - h["x"] < 1.2 * n["w"])
+        # and before the accidentals of the chord
+        chord_start = lambda n: min(x for h in heads if abs(n["x"] - h["x"]) < 1.2 * n["w"] for x in (h["x"], h.get("acc_x", h["x"])))
         tie_to = lambda t, n: chord_start(n) - 1.5 * sp <= t[2] <= n["x"] + 0.6 * n["w"] and abs(t[3] - n["y"]) < 1.2 * sp
-        last_on = {}  # diatonic -> the last note on it
+        last_on = defaultdict(list)  # diatonic -> the notes on it so far
         tied_in = carry.get(("tie", pos), {})  # diatonic -> alteration tied over the line break
         for g in items:
             while bar_i < len(bar_xs) and bar_xs[bar_i] < g["x"]:
@@ -777,9 +812,14 @@ def analyse_page(page, carry=None):
                 bar_i += 1
             if g["g"] in CLEFS:
                 bottom = clef_bottom(staff, g)
+                signs_out.append({"page": page.number, "staff": i, "x": g["x"], "clef": g["g"], "bottom": bottom})
             elif g["g"] in ACCIDENTALS and g["note"] is None and bottom is not None:
-                # a free-standing accidental belongs to a key signature (applies to every octave)
+                # a free-standing accidental belongs to a key signature (applies to every octave). A new one takes the whole old one away
+                if ACCIDENTALS[g["g"]] and id(g) in key_sig and not small(g) and (bottom + g["step"]) % 7 == SHARP_ORDER[0 if ACCIDENTALS[g["g"]] > 0 else -1] and not (key_sign and ACCIDENTALS[key_sign["g"]] and g["x"] - key_sign["x"] < 2.5 * sp):
+                    key = {}
+                key_sign = g
                 key[(key_clef.get(id(g), bottom) + g["step"]) % 7] = ACCIDENTALS[g["g"]]
+                signs_out.append({"page": page.number, "staff": i, "x": g["x"], "key": dict(key)})
             elif g["g"] in NOTEHEADS and bottom is not None:
                 diatonic = bottom + step_of(staff, g["y"])
                 if "acc" in g:
@@ -790,12 +830,13 @@ def analyse_page(page, carry=None):
                 g["alter"] = measure.get(diatonic, key.get(diatonic % 7, 0))
                 if "acc" not in g and diatonic not in measure:
                     arriving = [t for t in ties if tie_to(t, g)]  # a slur can end at the same note
-                    prev = last_on.get(diatonic)
-                    if prev and any(tie_from(t, prev) for t in arriving):
+                    # from the last note on this line, or one before it when another voice has the same note in between
+                    prev = next((n for n in last_on[diatonic][:-6:-1] if any(tie_from(t, n) for t in arriving)), None)
+                    if prev:
                         g["alter"] = prev["alter"]
                     elif diatonic in tied_in and any(t[0] < heads[0]["x"] for t in arriving):
                         g["alter"] = tied_in[diatonic]
-                last_on[diatonic] = g
+                last_on[diatonic].append(g)
                 if barless and "acc" not in g and prev_chord.get(diatonic, True) \
                         and g["alter"] != key.get(diatonic % 7, 0):
                     g["uncertain"] = True
@@ -804,8 +845,9 @@ def analyse_page(page, carry=None):
                 g["small"] = small(g)
                 notes.append(g)
         # notes tied over the end of the line
-        carry[("tie", pos)] = {d: n["alter"] for d, n in last_on.items()
-                               if any(tie_from(t, n) and t[2] > heads[-1]["x"] + heads[-1]["w"] for t in ties)}
+        leaving = [t for t in ties if t[2] > heads[-1]["x"] + heads[-1]["w"]] if heads else []
+        carry[("tie", pos)] = {d: n["alter"] for d, on in last_on.items()
+                               for n in [next((n for n in on[-1:] if any(tie_from(t, n) for t in leaving)), None)] if n}
         # a line with no barline after its last note ends in the middle of a bar
         if heads and not barless and (not bar_xs or bar_xs[-1] < heads[-1]["x"]):
             carry[pos] = measure

@@ -36,6 +36,25 @@ CASES = {
     # grace notes on a page of mostly small notes, after a page of normal ones
     "tinygrace": (r"""\new Staff { c''4 d'' e'' f'' \pageBreak \magnifyMusic 0.7 { \grace d''8 g''4 f'' e'' d'' | \grace { cis''16 e'' } g''4 f'' e'' d'' } }""",
                   "C D E F D G F E D C♯ E G F E D", 0),
+    # the notes of a tempo mark and of a rule for the rhythm are not music
+    "tempo": (r"""\new Staff { \tempo "Allegro" 2 = 120 c''4 d'' \tempo 4. = 60 e'' f'' | \tempo \markup { \rhythm { 8[ 8] } = \rhythm { \tuplet 3/2 { 4 8 } } } g'' a'' b'' c''' }""",
+              "C D E F G A B C", 0),
+    # a tie that ends before the accidentals of its chord, and a natural with a sharp after a double sharp
+    "tieacc": (r"""\new Staff { \key d \major <bis' eis''>2~ q | <eis' b' e'' gis''>2 r | \set Staff.extraNatural = ##t <bis' eis''>2 <bis' eis''>~ | <eis' bis' eis'' gis''>2 r | }""",
+               "B♯ E♯ B♯ E♯ E♯ B E G♯ B♯ E♯ B♯ E♯ E♯ B♯ E♯ G♯", 0),
+    "doublesharp": (r"""\new Staff { \key e \major \set Staff.extraNatural = ##t fisis''4 gis'' fis'' gis'' | cisis''8 b' cis'' b' <cisis'' cisis'''>4 <cis'' cis'''> | ces''4 beses' bes' a' }""",
+               "F♯♯ G♯ F♯ G♯ C♯♯ B C♯ B C♯♯ C♯♯ C♯ C♯ C♭ B♭♭ B♭ A", 0),
+    # a new key takes the whole old one away, and a natural of the first chord is not part of the key signature
+    "newkey": (r"""\new Staff { \key g \major \set Staff.printKeyCancellation = ##f f''4 g'' f'' g'' | \key bes \major f''4 e'' b' c'' | \key d \major f'' c'' b' e'' | }
+        \new Staff { \clef bass \key ees \major <bes c' e'!>4 <bes c' e'> <g bes ees'>2 | <aes! ees'>1 | <ees aes>2 r | }""",
+               "F G F G F E B C F C B E B♭ C E B♭ C E G B♭ E♭ A♭ E♭ E♭ A♭", 0),
+    # a tie under another voice with the same note
+    "voices": (r"""\new Staff << { \time 4/4 s1 | g''1 } \\ { fis''1~ | fis''8 fis'' e'' dis'' e''2 } \\ { r4 b'8 a' f''! e'' fis'' e'' | s1 } >>""",
+               "G F♯ F♯ F♯ E D♯ E B A F E F♯ E", 0),
+    # a key signature of one sign after a dashed bar line
+    "dashed": (r"""\new PianoStaff << \new Staff { \key bes \major \set Staff.printKeyCancellation = ##f \time 3/4 f''4 ees'' bes' \bar "!" \key g \major r4 fis'' c'' | fis'' e'' b' }
+        \new Staff { \clef bass \key bes \major \set Staff.printKeyCancellation = ##f f4 ees bes, | \key g \major r4 r fis | e fis b, | } >>""",
+               "F E♭ B♭ F♯ C F♯ E B F E♭ B♭ F♯ E F♯ B", 0),
     # a page with small notes only must not change how the small notes of the next page are read
     "smallpage": (r"""\new Staff { \magnifyMusic 0.7 { c''4 d'' e'' f'' | g'' f'' e'' d'' } \pageBreak c'' d'' e'' f'' | \magnifyMusic 0.7 { g''4 a'' b'' c''' } | c'' c'' c'' c'' }""",
                   "C D E F G F E D C D E F G A B C C C C C", 0),
