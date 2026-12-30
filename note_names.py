@@ -766,7 +766,7 @@ def analyse_page(page, carry=None):
 
         # a sign on no note, somewhere after the first one, is a key signature of one sign only straight after a barline
         # (or anywhere far above or below the staff: that is the sign of an ornament)
-        lost = lambda g: bool(heads) and not -1 <= step_of(staff, g["y"]) <= 10 or bool(heads) and g["x"] > heads[0]["x"] and not (
+        lost = lambda g: bool(heads) and not -1 <= step_of(staff, g["y"]) <= 10 and not own_note(g, heads, staff) or bool(heads) and g["x"] > heads[0]["x"] and not (
             0 <= step_of(staff, g["y"]) <= 9 and any(0 < g["x"] - x < 2.5 * staff["sp"] for x in bar_xs)
             and not any(0 < h["x"] - g["x"] < 2 * staff["sp"] for h in heads))
 
@@ -774,6 +774,8 @@ def analyse_page(page, carry=None):
         # accidental does, and is the first sharp (F) or flat (B), or a natural that cancels one.
         # (or the other staff of the system has the same sign right above or below it, when the bar line is a dashed one)
         bottom, first = None, (SHARP_ORDER[0], SHARP_ORDER[-1])
+        # a key often changes at a double bar line
+        double_bar = lambda g: any(0.3 * staff["sp"] < b - a < 1.2 * staff["sp"] and 0 < g["x"] - b < 2.5 * staff["sp"] for a in bar_xs for b in bar_xs)
         # it belongs to a note on its line right after it, unless that note has a sign of its own
         of_note = lambda g, step: any(0 < h["x"] - g["x"] < 5 * staff["sp"] and step_of(staff, h["y"]) == step and not any(
             o["g"] in ACCIDENTALS and g["x"] < o["x"] < h["x"] and step_of(staff, o["y"]) == step for o in items) for h in heads)
@@ -785,7 +787,7 @@ def analyse_page(page, carry=None):
                 if ((bottom + step) % 7 in {1: first[:1], -1: first[1:], 0: first}.get(alter, ()) and 0 <= step <= 9
                         and (any(0 < g["x"] - x < 2.5 * staff["sp"] for x in bar_xs) or twin(g))
                         and not any(0 < h["x"] - g["x"] < 2.5 * staff["sp"] for h in heads)
-                        and (twin(g) and not of_note(g, step) and any(0 < g["x"] - x < 4.5 * staff["sp"] and not any(x < h["x"] < g["x"] for h in heads) for x in bar_xs) or not any(o is not g and o["g"] in ACCIDENTALS and abs(o["x"] - g["x"]) < 4 * staff["sp"] for o in items))):
+                        and (twin(g) and (double_bar(g) or not of_note(g, step)) and any(0 < g["x"] - x < 4.5 * staff["sp"] and not any(x < h["x"] < g["x"] for h in heads) for x in bar_xs) or not any(o is not g and o["g"] in ACCIDENTALS and abs(o["x"] - g["x"]) < 4 * staff["sp"] for o in items))):
                     key_sig.add(id(g))
 
         # attach each other accidental to the closest note to its right on the same line/space
