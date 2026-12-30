@@ -58,4 +58,16 @@ CASES = {
     # a page with small notes only must not change how the small notes of the next page are read
     "smallpage": (r"""\new Staff { \magnifyMusic 0.7 { c''4 d'' e'' f'' | g'' f'' e'' d'' } \pageBreak c'' d'' e'' f'' | \magnifyMusic 0.7 { g''4 a'' b'' c''' } | c'' c'' c'' c'' }""",
                   "C D E F G F E D C D E F G A B C C C C C", 0),
+    # the sign of an ornament and the natural of the next note are no key signature
+    "ornament": (r"""\new PianoStaff << \new Staff { \key ees \major \time 2/4 f''8^\markup { \musicglyph "accidentals.flat" } e''! f''16^\markup { \musicglyph "accidentals.flat" } e''! f'' as'' | f''8 ees'' d'' c'' | f''4 c'' }
+        \new Staff { \clef bass \key ees \major \time 2/4 f4 c' | as bes | f c } >>""",
+                 "F E F E F A♭ F E♭ D C F C F C A♭ B♭ F C", 0),
+    # the accidental of the first note, next in the order of the key signature before it
+    "firstsign": (r"""\new PianoStaff << \new Staff { \key d \major \time 2/4 \omit Staff.TimeSignature \override Staff.KeySignature.space-alist.first-note = #'(fixed-space . 0.3) gis'4 a' | g'! d'' | a' g' }
+        \new Staff { \clef bass \key d \major \omit Staff.TimeSignature \override Staff.KeySignature.space-alist.first-note = #'(fixed-space . 0.3) \time 2/4 e4 a | b g | fis e } >>""",
+                  "G♯ A G D A G E A B G F♯ E", 0),
+    # one flat takes the place of two sharps, though the first note has a sharp of its own
+    "oneflat": (r"""\new PianoStaff << \new Staff { \set Staff.printKeyCancellation = ##f \key d \major \time 3/4 fis''4 cis'' a' \bar "||" \key f \major fis''! c'' bes' | f''! c'' a' }
+        \new Staff { \clef bass \set Staff.printKeyCancellation = ##f \key d \major \time 3/4 d4 fis a \key f \major a bes c' | f a c' } >>""",
+                "F♯ C♯ A F♯ C B♭ F C A D F♯ A A B♭ C F A C", 0),
 }

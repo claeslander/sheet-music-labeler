@@ -167,6 +167,13 @@ def staves_at(page, scale):
             ys[-1] = max(ys[-1], y, key=length.get)
         else:
             ys.append(y)
+    # the last staff can run off the page, so that only four of its lines are left
+    if len(ys) > 3:
+        sp = (ys[-1] - ys[-4]) / 3
+        if (2 * scale < sp < 15 * scale and ys[-1] + sp > page.rect.height - 1 and all(abs(ys[k] - ys[-1] - (k + 1) * sp) < 0.1 * sp for k in (-3, -2))
+                and not any(abs(y - ys[-4] + sp) < 0.15 * sp for y in ys)):
+            ys.append(ys[-1] + sp)
+            length[ys[-1]] = length[ys[-2]]
     # Any five evenly spaced lines about as long as each other, whatever lies between them (the ends of a
     # hairpin, a row of ledger lines). Of overlapping ones the longest lines win, then the most even ones.
     found = []
@@ -542,18 +549,29 @@ def clef_by_shape(staff, glyphs):
     return None
 
 
-def key_changes(items, heads, staff):
+def own_note(sign, heads, staff):
+    """Whether a note stands on the line or space of this sign, right after it: a key signature keeps a distance."""
+    return any(0 < h["x"] - sign["x"] < 2 * staff["sp"] and step_of(staff, h["y"]) == step_of(staff, sign["y"]) for h in heads)
+
+
+def key_changes(items, heads, staff, expected=lambda sign, bottom: False):
     """Ids of the signs of key signatures in the middle of a line (after a barline, or even
     in the middle of a bar).
 
     That is a run of two or more signs about a space apart, in key signature order, unless each
-    of them sits on a note of the first chord after it (then they are that chord's accidentals)."""
+    of them sits on a note of the first chord after it (then they are that chord's accidentals).
+    expected(sign, bottom line of the clef): whether a sign is known to belong to the key."""
     out, sp, bottom, run = set(), staff["sp"], None, []
     for g in items + [None]:
-        is_acc = g is not None and g["g"] in ACCIDENTALS and bottom is not None
-        if is_acc and run and 0.3 * sp < g["x"] - run[-1]["x"] < 1.8 * sp:
+        # on the staff: the sign above or below an ornament belongs to the ornament
+        is_acc = g is not None and g["g"] in ACCIDENTALS and bottom is not None and -1 <= step_of(staff, g["y"]) <= 10
+        # a natural that takes back a sign of the run is the accidental of the first note
+        takes_back = is_acc and g["g"] == "natural" and any(ACCIDENTALS[a["g"]] and (step_of(staff, a["y"]) - step_of(staff, g["y"])) % 7 == 0 for a in run)
+        if is_acc and run and not takes_back and 0.3 * sp < g["x"] - run[-1]["x"] < 1.8 * sp:
             run.append(g)
             continue
+        while len(run) > 1 and heads and run[-1]["x"] < heads[0]["x"] and own_note(run[-1], heads, staff) and not expected(run[-1], bottom):
+            run.pop()  # the accidental of the first note, next in the order of the key signature before it
         signs = [((bottom + step_of(staff, a["y"])) % 7, ACCIDENTALS[a["g"]]) for a in run]
         if len(run) >= 2 and in_key_order(signs):
             after = [h for h in heads if h["x"] > run[-1]["x"]]
@@ -576,7 +594,7 @@ def ledger_lines(page, sp=5):
         for it in d["items"]:
             if it[0] == "l" and "s" in d["type"] and abs(it[1].y - it[2].y) < 0.1 and fits(abs(it[1].x - it[2].x)):
                 out.append((it[1].y, min(it[1].x, it[2].x), max(it[1].x, it[2].x)))
-            elif it[0] == "re" and "f" in d["type"] and it[1].height < 0.3 * sp and fits(it[1].width):
+            elif it[0] == "re" and ("f" in d["type"] or it[1].height < 0.1) and it[1].height < 0.3 * sp and fits(it[1].width):  # LilyPond 2.11 draws the outline of a flat box
                 out.append(((it[1].y0 + it[1].y1) / 2, it[1].x0, it[1].x1))
     return out
 
@@ -721,6 +739,14 @@ def analyse_page(page, carry=None):
                                 and step_of(staff, h["y"]) == step_of(staff, a["y"]) for h in heads)
         signs = lambda bottom, run: [((bottom + step_of(staff, g["y"])) % 7, ACCIDENTALS[g["g"]])
                                      for g in run]
+        # the accidentals of the first chord can stand so close behind the key signature that they seem to belong to it
+        of_chord = lambda a: any(0 < h["x"] - a["x"] < 5 * staff["sp"] and step_of(staff, h["y"]) == step_of(staff, a["y"]) for h in heads)
+        for bottom, run in runs:
+            whole = list(run)
+            while bottom is not None and len(whole) > 1 and not in_key_order(signs(bottom, whole)) and of_chord(whole[-1]):
+                whole.pop()
+            if len(whole) < len(run) and opens_key(signs(bottom, whole)) and not all(map(of_chord, whole)):
+                run[:] = whole
         key_sig = {id(g) for bottom, run in runs if bottom is not None
                    if any(ACCIDENTALS[g["g"]] for g in run) and not any(map(on_note, run))
                    and in_key_order(signs(bottom, run))
@@ -732,19 +758,25 @@ def analyse_page(page, carry=None):
             if (any(ACCIDENTALS[g["g"]] for g in run) and None not in (bottom, following) and not any(map(on_note, run))
                     and not opens_key(signs(bottom, run)) and opens_key(signs(following, run))):
                 key_clef.update({id(g): following for g in run})
-        key_sig |= key_changes(items, heads, staff) | key_clef.keys()
+        beside = [per_staff[k] for k in (i - 1, i + 1) if 0 <= k < len(staves) and positions[k] - pos == k - i]
+        twin = lambda g: any(o["g"] == g["g"] and abs(o["x"] - g["x"]) < 0.3 * staff["sp"] for row in beside for o in row)
+        # the same sign on the other staff, or in the key of the line before
+        expected = lambda g, bottom: twin(g) or carry.get(("key", pos), {}).get((bottom + step_of(staff, g["y"])) % 7) == ACCIDENTALS[g["g"]]
+        key_sig |= key_changes(items, heads, staff, expected) | key_clef.keys()
 
         # a sign on no note, somewhere after the first one, is a key signature of one sign only straight after a barline
-        lost = lambda g: bool(heads) and g["x"] > heads[0]["x"] and not (
+        # (or anywhere far above or below the staff: that is the sign of an ornament)
+        lost = lambda g: bool(heads) and not -1 <= step_of(staff, g["y"]) <= 10 or bool(heads) and g["x"] > heads[0]["x"] and not (
             0 <= step_of(staff, g["y"]) <= 9 and any(0 < g["x"] - x < 2.5 * staff["sp"] for x in bar_xs)
             and not any(0 < h["x"] - g["x"] < 2 * staff["sp"] for h in heads))
 
         # A key signature of one sign after a barline: it stands by itself, further from the first note than an
         # accidental does, and is the first sharp (F) or flat (B), or a natural that cancels one.
         # (or the other staff of the system has the same sign right above or below it, when the bar line is a dashed one)
-        beside = [per_staff[k] for k in (i - 1, i + 1) if 0 <= k < len(staves) and positions[k] - pos == k - i]
-        twin = lambda g: any(o["g"] == g["g"] and abs(o["x"] - g["x"]) < 0.3 * staff["sp"] for row in beside for o in row)
         bottom, first = None, (SHARP_ORDER[0], SHARP_ORDER[-1])
+        # it belongs to a note on its line right after it, unless that note has a sign of its own
+        of_note = lambda g, step: any(0 < h["x"] - g["x"] < 5 * staff["sp"] and step_of(staff, h["y"]) == step and not any(
+            o["g"] in ACCIDENTALS and g["x"] < o["x"] < h["x"] and step_of(staff, o["y"]) == step for o in items) for h in heads)
         for g in items:
             if g["g"] in CLEFS:
                 bottom = clef_bottom(staff, g)
@@ -753,7 +785,7 @@ def analyse_page(page, carry=None):
                 if ((bottom + step) % 7 in {1: first[:1], -1: first[1:], 0: first}.get(alter, ()) and 0 <= step <= 9
                         and (any(0 < g["x"] - x < 2.5 * staff["sp"] for x in bar_xs) or twin(g))
                         and not any(0 < h["x"] - g["x"] < 2.5 * staff["sp"] for h in heads)
-                        and not any(o is not g and o["g"] in ACCIDENTALS and abs(o["x"] - g["x"]) < 4 * staff["sp"] for o in items)):
+                        and (twin(g) and not of_note(g, step) and any(0 < g["x"] - x < 4.5 * staff["sp"] and not any(x < h["x"] < g["x"] for h in heads) for x in bar_xs) or not any(o is not g and o["g"] in ACCIDENTALS and abs(o["x"] - g["x"]) < 4 * staff["sp"] for o in items))):
                     key_sig.add(id(g))
 
         # attach each other accidental to the closest note to its right on the same line/space
@@ -799,11 +831,12 @@ def analyse_page(page, carry=None):
         # It runs from just after one notehead to just before the next one on the same line/space.
         # In a chord with heads on both sides of the stem, it starts after the right ones and ends before the left ones.
         chord_end = lambda n: max(h["x"] + h["w"] for h in heads if 0 <= h["x"] - n["x"] < 1.2 * n["w"])
+        reach = lambda t: (1.7 if abs(t[1] - t[3]) < 0.2 * sp and t[2] - t[0] < 10 * sp else 1.2) * sp  # a short level one can stay further away
         tie_from = lambda t, n: (n["x"] - 0.3 * sp <= t[0] <= chord_end(n) + 1.2 * sp
-                                 and abs(t[1] - n["y"]) < 1.2 * sp)
+                                 and abs(t[1] - n["y"]) < reach(t))
         # and before the accidentals of the chord
         chord_start = lambda n: min(x for h in heads if abs(n["x"] - h["x"]) < 1.2 * n["w"] for x in (h["x"], h.get("acc_x", h["x"])))
-        tie_to = lambda t, n: chord_start(n) - 1.5 * sp <= t[2] <= n["x"] + 0.6 * n["w"] and abs(t[3] - n["y"]) < 1.2 * sp
+        tie_to = lambda t, n: chord_start(n) - 1.5 * sp <= t[2] <= n["x"] + 0.85 * n["w"] and abs(t[3] - n["y"]) < reach(t)
         last_on = defaultdict(list)  # diatonic -> the notes on it so far
         tied_in = carry.get(("tie", pos), {})  # diatonic -> alteration tied over the line break
         for g in items:
@@ -844,6 +877,7 @@ def analyse_page(page, carry=None):
                 g["pitch"] = diatonic
                 g["small"] = small(g)
                 notes.append(g)
+        carry[("key", pos)] = key
         # notes tied over the end of the line
         leaving = [t for t in ties if t[2] > heads[-1]["x"] + heads[-1]["w"]] if heads else []
         carry[("tie", pos)] = {d: n["alter"] for d, on in last_on.items()
