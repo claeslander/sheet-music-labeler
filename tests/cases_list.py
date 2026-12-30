@@ -74,4 +74,8 @@ CASES = {
     "highchord": (r"""\new PianoStaff \with { \override StaffGrouper.staff-staff-spacing = #'((basic-distance . 10) (minimum-distance . 10) (padding . -20) (stretchability . 0)) } <<
         \new Staff { \time 4/4 c'''4 b'' a'' g'' | c' a <a c'> g | f'' e'' d'' c'' } \new Staff { \clef bass \time 4/4 \stemUp <d' d''>4 <f' b' d''> <d' f' c''> <c' g'> | \stemDown c, d, e, f, | <e' b'> a <g' b'> d } >>""",
                   "C B A G C A A C G F E D C D D F B D D F C C G C D E F E B A G B D", 0),
+    # a stem from one outer staff line to the other is no bar line: the sign before it still counts after it
+    "stemlines": (r"""\new PianoStaff << \new Staff { \time 4/4 c''4 fis' a' fis' | d'' fis' g' fis' } \new Staff { \clef bass \time 4/4 \override Stem.thickness = #2.6 \override NoteHead.stem-attachment = #'(1 . 0)
+        cis4 bes, \once \override Stem.length = #8 g, bes, | cis \once \override Stem.length = #8 g, cis d } >>""",
+                  "C F♯ A F♯ D F♯ G F♯ C♯ B♭ G B♭ C♯ G C♯ D", 0),
 }

@@ -233,7 +233,28 @@ def find_barlines(page, staves, heads=()):
                 continue
             if (staff_w and w > 1.3 * staff_w) or (heads and not stem(x, y0, y1)):
                 out.append((x, y0, y1))
-    return out
+    return [b for b in out if not stem_beside_staves(b, out, staves, heads)]
+
+
+def stem_beside_staves(line, lines, staves, heads):
+    """Whether a line across one staff is a stem after all, one that happens to end near both outer lines: it runs along a notehead,
+    and the other staff of the system has no bar line there."""
+    x, y0, y1 = line
+    crossed = lambda b, st: b[1] < st["top"] + 0.3 * st["sp"] and b[2] > st["bottom"] - 0.3 * st["sp"]
+    own = [k for k, st in enumerate(staves) if crossed(line, st)]
+    if len(own) != 1:
+        return False
+    k, sp = own[0], staves[own[0]]["sp"]
+    if not any(h["x"] - 0.3 * sp < x < h["x"] + h["w"] + 0.3 * sp and y0 - 0.5 * sp < h["y"] < y1 + 0.5 * sp for h in heads):
+        return False
+    for a in (k - 1, k):  # with the staff above, with the staff below
+        if not 0 <= a < len(staves) - 1:
+            continue
+        joins = [b[0] for b in lines if b[1] < staves[a]["bottom"] + 0.3 * sp and b[2] > staves[a + 1]["top"] - 0.3 * sp]
+        other = staves[a if a != k else a + 1]
+        if joins and not any(abs(b[0] - x) < 0.3 * sp and crossed(b, other) for b in lines) and not any(abs(j - x) < 0.3 * sp for j in joins):
+            return True
+    return False
 
 
 def cff_index(b, p):
