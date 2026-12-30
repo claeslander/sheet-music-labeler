@@ -70,4 +70,8 @@ CASES = {
     "oneflat": (r"""\new PianoStaff << \new Staff { \set Staff.printKeyCancellation = ##f \key d \major \time 3/4 fis''4 cis'' a' \bar "||" \key f \major fis''! c'' bes' | f''! c'' a' }
         \new Staff { \clef bass \set Staff.printKeyCancellation = ##f \key d \major \time 3/4 d4 fis a \key f \major a bes c' | f a c' } >>""",
                 "F♯ C♯ A F♯ C B♭ F C A D F♯ A A B♭ C F A C", 0),
+    # left-hand chords high above their staff, where the ledger lines of both staves are at the same heights
+    "highchord": (r"""\new PianoStaff \with { \override StaffGrouper.staff-staff-spacing = #'((basic-distance . 10) (minimum-distance . 10) (padding . -20) (stretchability . 0)) } <<
+        \new Staff { \time 4/4 c'''4 b'' a'' g'' | c' a <a c'> g | f'' e'' d'' c'' } \new Staff { \clef bass \time 4/4 \stemUp <d' d''>4 <f' b' d''> <d' f' c''> <c' g'> | \stemDown c, d, e, f, | <e' b'> a <g' b'> d } >>""",
+                  "C B A G C A A C G F E D C D D F B D D F C C G C D E F E B A G B D", 0),
 }

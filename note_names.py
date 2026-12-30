@@ -599,9 +599,24 @@ def ledger_lines(page, sp=5):
     return out
 
 
-def staff_of(staves, ledgers, g):
+def stem_mates(page, heads, g, sp):
+    """The other noteheads on the stem of g."""
+    beside = lambda h, x: min(abs(h["x"] - x), abs(h["x"] + h["w"] - x)) < 0.25 * sp
+    mates = []
+    for d in drawings(page):
+        for it in d["items"]:
+            if it[0] == "l" and abs(it[1].x - it[2].x) < 0.1: x, top, bottom = it[1].x, *sorted((it[1].y, it[2].y))
+            elif it[0] == "re" and it[1].width < 0.4 * sp: x, top, bottom = (it[1].x0 + it[1].x1) / 2, it[1].y0, it[1].y1
+            else: continue
+            on = lambda h: beside(h, x) and top - 0.5 * sp < h["y"] < bottom + 0.5 * sp
+            if bottom - top > 2 * sp and on(g): mates += [h for h in heads if h is not g and on(h)]
+    return mates
+
+
+def staff_of(staves, ledgers, g, mates=lambda: ()):
     """The staff a notehead belongs to: the nearest, unless it lies between two staves and only
-    the other one's ledger lines reach it (a left-hand note high above the bass staff)."""
+    the other one's ledger lines reach it (a left-hand note high above the bass staff).
+    When those of both do, because their lines happen to be at the same heights, it goes to the staff that needs them all for this chord."""
     i = nearest_staff(staves, g["y"])
     st = staves[i]
     j = i + 1 if g["y"] > st["bottom"] else i - 1 if g["y"] < st["top"] else None
@@ -615,7 +630,16 @@ def staff_of(staves, ledgers, g):
         n = int(abs(g["y"] - edge) / sp + 0.25)
         return n >= 1 and all(any(abs(y - (edge + (k if below else -k) * sp)) < 0.3 * sp and x0 < x < x1
                                   for y, x0, x1 in ledgers) for k in range(1, n + 1))
-    return j if reached(staves[j]) and not reached(st) else i
+    if not reached(staves[j]): return i
+    if not reached(st): return j
+    chord = [g["y"], *(h["y"] for h in mates())]
+    inside = lambda s: any(s["top"] - 0.3 * s["sp"] < y < s["bottom"] + 0.3 * s["sp"] for y in chord)
+    if inside(st) != inside(staves[j]): return j if inside(staves[j]) else i
+    upper, lower = staves[min(i, j)], staves[max(i, j)]
+    drawn = [y for y, x0, x1 in ledgers if x0 < x < x1 and upper["bottom"] + 0.5 * st["sp"] < y < lower["top"] - 0.5 * st["sp"]]
+    # a staff has no reason for ledger lines beyond its farthest note
+    spare = {min(i, j): len({round(y) for y in drawn if y > max(chord) + 0.3 * st["sp"]}), max(i, j): len({round(y) for y in drawn if y < min(chord) - 0.3 * st["sp"]})}
+    return j if spare[j] < spare[i] else i
 
 
 def find_ties(page, sp=5):
@@ -680,7 +704,7 @@ def analyse_page(page, carry=None):
     ledgers = ledger_lines(page, usual_sp)
     for g in sorted(glyphs, key=lambda g: g["g"] not in NOTEHEADS):  # noteheads first
         if g["g"] in NOTEHEADS:
-            g["staff"] = staff_of(staves, ledgers, g)
+            g["staff"] = staff_of(staves, ledgers, g, lambda: stem_mates(page, [h for h in glyphs if h["g"] in NOTEHEADS], g, usual_sp))
         else:
             g["staff"] = nearest_staff(staves, g["y"])
             st = staves[g["staff"]]
