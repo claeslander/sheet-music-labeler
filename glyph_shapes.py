@@ -240,7 +240,8 @@ def classify_font(data, kind, glyphs, main=None):
     (high for a music font, low for a text font).
 
     main: the size most of the font's glyphs are drawn at. A glyph drawn smaller (a grace note,
-    a courtesy clef) is also compared as if drawn at that size."""
+    a courtesy clef) is also compared as if drawn at that size. And at the usual size of a
+    music font, four staff spaces, for a page with mostly small notes."""
     key = hashlib.sha1(data).hexdigest()
     if key not in _programs:
         try:
@@ -251,12 +252,14 @@ def classify_font(data, kind, glyphs, main=None):
     out, music = {}, 0
     if program is None:
         return out, 0.0
+    normal = lambda ratio: tuple(sorted({size for size in (main, 4.0) if size and ratio < 0.92 * size}))
+    judged = lambda glyph: cache[(*glyph, normal(glyph[1]))]  # the outcome depends on that size too
     for gid, ratio in glyphs:
-        ck = (gid, ratio)
+        ck = (gid, ratio, normal(ratio))
         if ck not in cache:
             outline = program.outline(gid)
             best, best_other = (None, -1, 0, 0, 0), -1
-            grows = (1, main / ratio) if main and ratio < 0.92 * main else (1,)
+            grows = (1, *(size / ratio for size in ck[2]))
             for grow in grows:  # the best match, at the size drawn or (if smaller) the main size
                 size_px = PX * ratio * grow  # the font size in pixels
                 r = _render(outline, size_px / program.upm)
@@ -278,10 +281,10 @@ def classify_font(data, kind, glyphs, main=None):
     # (a font in a style unlike the reference fonts).
     top = {}
     for ck in glyphs:
-        (kind_, score, *_), _, _ = cache[ck]
+        (kind_, score, *_), _, _ = judged(ck)
         top[kind_] = max(top.get(kind_, -1), score)
     for ck in glyphs:
-        best, other, box = cache[ck]
+        best, other, box = judged(ck)
         kind_, score = best[0], best[1]
         if score >= STRICT.get(kind_, MIN_SCORE) and (
                 score >= other + MARGIN or (kind_ in ONE_GLYPH and score >= other - 0.08 and score == top[kind_])):

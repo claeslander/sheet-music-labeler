@@ -51,6 +51,45 @@ def main():
         return 1
     print(f"OK: all {sum(EXPECTED_EXACT.values())} notes of the test PDF named correctly")
 
+    # the names must not depend on how big the music is printed
+    src = pymupdf.open(ROOT / "tests" / "test_score.pdf")
+    for scale in (0.5, 0.65, 0.8, 1.5, 1.9):
+        found = Counter()
+        for page in src:
+            doc = pymupdf.open()
+            sized = doc.new_page(width=page.rect.width * scale, height=page.rect.height * scale)
+            sized.show_pdf_page(sized.rect, src, page.number)
+            found.update("CDEFGAB"[n["letter"]] + ALTER[n["alter"]] + "?" * n.get("uncertain", False)
+                         for n in note_names.analyse_page(sized)[0])
+        if found != EXPECTED_EXACT:
+            print(f"FAILED: at {scale} times its size, the test PDF misses {dict(EXPECTED_EXACT - found) or 'none'}, "
+                  f"extra {dict(found - EXPECTED_EXACT) or 'none'}")
+            return 1
+    print("OK: the same names at half to double the size")
+    lilypond = note_names.FONT_PROFILES["Emmentaler"]
+    for glyph, kind in {"clefs.G": "gclef", "clefs.F_change": "fclef", "clefs.C": "cclef", "clefs.C_change": "cclef",
+                        "clefs.percussion": "percussionclef", "noteheads.s2": "notehead"}.items():
+        if note_names.profile_kind(lilypond, glyph) != kind:
+            print(f"FAILED: LilyPond's {glyph} is not read as {kind}")
+            return 1
+
+    # nor on what was read before: a page of small notes must not change how the next page is read
+    import glyph_shapes
+    xref, ext = next((f[0], f[1]) for f in src[0].get_fonts() if "Bravura" in f[3])
+    data = src.extract_font(xref)[3]
+    glyphs = {(gid, 2.8) for span in src[0].get_texttrace() if "Bravura" in span["font"] for _, gid, *_ in span["chars"]}
+    before = glyph_shapes.classify_font(data, ext, glyphs, 4.0)
+    glyph_shapes._programs.clear()
+    glyph_shapes.classify_font(data, ext, glyphs, 2.8)
+    if glyph_shapes.classify_font(data, ext, glyphs, 4.0) != before or "notehead" not in {k for k, *_ in before[0].values()}:
+        print("FAILED: how a glyph is read depends on the pages before it")
+        return 1
+    print("OK: every page is read the same, whatever came before it")
+
+    import test_cases
+    if test_cases.main():
+        return 1
+
     messages = []
     try:
         pages = omr_label.read_notes(ROOT / "tests" / "fur_elise.png", progress=messages.append)

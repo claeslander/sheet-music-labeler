@@ -39,6 +39,9 @@ FONT_PROFILES = {
                         "accidentals.4": +2},
         "treble": {"clefs.G", "clefs.G_change"},
         "bass": {"clefs.F", "clefs.F_change"},
+        "cclef": {"clefs.C", "clefs.C_change"},
+        "percussion": {"clefs.percussion", "clefs.percussion_change"},
+        "tab": {"clefs.tab", "clefs.tab_change"},
         "dot": "dots.dot",
         "head_w": 0.325,  # notehead width per point of glyph size
     },
@@ -118,73 +121,106 @@ def drawings(page):
     return page._drawings
 
 
-def staff_segments(page):
+def staff_segments(page, scale=1):
     """Horizontal strokes that may be (part of) a staff line, as (y, length, stroke width): lines
     drawn as strokes, or thin filled shapes. The edges of thicker filled shapes (beams) don't count.
 
     Some programs draw each staff line in one piece, others (MuseScore) one piece per bar;
-    short ones are ledger lines.
+    short ones are ledger lines. scale: how big the music is, 1 for staff lines about 5 points apart.
     """
     out = []
     for d in drawings(page):
         if "s" in d["type"]:
             out += [(round(it[1].y, 1), abs(it[1].x - it[2].x), d.get("width") or 0) for it in d["items"]
-                    if it[0] == "l" and abs(it[1].y - it[2].y) < 0.1 and abs(it[1].x - it[2].x) > 25]
-        elif d["rect"].height < 1.5 and d["rect"].width > 25 and all(it[0] in ("l", "re", "qu") for it in d["items"]):
+                    if it[0] == "l" and abs(it[1].y - it[2].y) < 0.1 and abs(it[1].x - it[2].x) > 25 * scale]
+        elif d["rect"].height < 1.5 * scale and d["rect"].width > 25 * scale and all(it[0] in ("l", "re", "qu") for it in d["items"]):
             # a thin filled rectangle (not a tie or slur, which are curves)
             out.append((round((d["rect"].y0 + d["rect"].y1) / 2, 1), d["rect"].width, d["rect"].height))
     return out
 
 
 def find_staves(page):
+    """The staves on the page, however big or small the music is printed (see staves_at)."""
+    size = lambda staves: sorted(st["sp"] for st in staves)[len(staves) // 2] / 5 if staves else 1
+    staves = staves_at(page, 1)
+    if not staves or not 0.7 < size(staves) < 1.6:
+        # Music of an unusual size, of which some staves may be missed or read a line too high: look at that
+        # size too, and take what finds most staves, or else what fits their size best.
+        tried = [(staves_at(page, scale), scale) for scale in (0.5, 1, 2)]
+        staves = max(tried, key=lambda t: (len(t[0]), -max(size(t[0]) / t[1], t[1] / size(t[0]))))[0]
+    return staves
+
+
+def staves_at(page, scale):
     """Staves as dicts with the y of the top/bottom line and the line spacing: five evenly spaced
     long horizontal lines (a hairpin or slur level with a staff line doesn't break that)."""
     length = defaultdict(float)
-    for y, n, _ in staff_segments(page):
+    for y, n, _ in staff_segments(page, scale):
         length[y] += n
     # long enough (a short final system too), and not next to a much longer line (a hairpin drawn
     # as strokes along a staff line); lines closer than half a point are one line drawn twice
-    cand = [y for y, n in length.items() if n > 50
-            and not any(abs(z - y) < 2.6 and length[z] > 3 * n for z in length)]
+    cand = [y for y, n in length.items() if n > 50 * scale
+            and not any(abs(z - y) < 2.6 * scale and length[z] > 3 * n for z in length)]
     ys = []
     for y in sorted(cand):
-        if ys and y - ys[-1] < 0.6:
+        if ys and y - ys[-1] < 0.6 * scale:
             ys[-1] = max(ys[-1], y, key=length.get)
         else:
             ys.append(y)
-    staves, i = [], 0
-    while i + 4 < len(ys):
-        gaps = [ys[i + k + 1] - ys[i + k] for k in range(4)]
-        sp = (ys[i + 4] - ys[i]) / 4
-        if 2 < sp < 15 and max(gaps) - min(gaps) < 0.15 * sp:
-            staves.append({"top": ys[i], "bottom": ys[i + 4], "sp": sp})
-            i += 5
-        else:
-            i += 1
+    # Any five evenly spaced lines about as long as each other, whatever lies between them (the ends of a
+    # hairpin, a row of ledger lines). Of overlapping ones the longest lines win, then the most even ones.
+    found = []
+    for i, top in enumerate(ys):
+        for bottom in ys[i + 4:]:
+            sp = (bottom - top) / 4
+            if sp >= 15 * scale:
+                break
+            if sp <= 2 * scale:
+                continue
+            five = [min(ys[i:], key=lambda y: abs(y - top - k * sp)) for k in range(5)]
+            off = max(abs(y - top - k * sp) for k, y in enumerate(five))
+            gaps = [q - p for p, q in zip(five, five[1:])]
+            short, long_ = min(length[y] for y in five), max(length[y] for y in five)
+            if max(gaps) - min(gaps) < 0.15 * sp and short > 0.5 * long_:
+                found.append((-round(short), off, top, bottom, sp))
+    staves = []
+    for _, _, top, bottom, sp in sorted(found):
+        if all(bottom < st["top"] or top > st["bottom"] for st in staves):
+            staves.append({"top": top, "bottom": bottom, "sp": sp})
+    staves.sort(key=lambda st: st["top"])
     return staves
+
+
+def edge_test(staves):
+    """A test whether a height is that of the top or bottom line of a staff (within a fifth of its spaces)."""
+    edges = [(y, max(0.2 * st["sp"], 0.5)) for st in staves for y in (st["top"], st["bottom"])]
+    return lambda y: any(abs(y - e) < near for e, near in edges)
 
 
 def find_barlines(page, staves, heads=()):
     """Barlines as (x, y_top, y_bottom): thin filled rectangles or vertical strokes that start
     and end on a staff's outer lines. A stem can do that too (LilyPond draws stems as rectangles,
     Finale and MuseScore as strokes as thick as their barlines), but it has a notehead at an end:
-    so a line that is not thicker than the staff lines counts only without one."""
+    so a line that is not thicker than the staff lines counts only without one.
+
+    A barline is known by the staff it crosses, not by a length in points: staves can be any size."""
+    sp = min((st["sp"] for st in staves), default=5)
     # the stroke width of the staff lines themselves (filled shapes such as beams count 0)
     on_staff = lambda y: any(st["top"] - 0.5 <= y <= st["bottom"] + 0.5 for st in staves)
-    widths = sorted(w for y, _, w in staff_segments(page) if w and on_staff(y))
+    widths = sorted(w for y, _, w in staff_segments(page, sp / 5) if w and on_staff(y))
     staff_w = widths[len(widths) // 2] if widths else 0
-    edges = [y for st in staves for y in (st["top"], st["bottom"])]
-    on_edge = lambda y: any(abs(y - e) < 1 for e in edges)
-    sp = min((st["sp"] for st in staves), default=5)
+    on_edge = edge_test(staves)
+    crosses = lambda y0, y1: (on_edge(y0) and on_edge(y1)
+                              and any(y0 < st["top"] + 0.3 * st["sp"] and y1 > st["bottom"] - 0.3 * st["sp"] for st in staves))
     stem = lambda x, y0, y1: any(h["x"] - 1 <= x <= h["x"] + h["w"] + 1
                                  and min(abs(h["y"] - y0), abs(h["y"] - y1)) < 0.75 * sp for h in heads)
     out = []
     for d in drawings(page):
         for it in d["items"]:
-            if it[0] == "re" and it[1].width < 3 and it[1].height > 15 and on_edge(it[1].y0) and on_edge(it[1].y1):
+            if it[0] == "re" and it[1].width < 0.75 * sp and crosses(it[1].y0, it[1].y1):
                 x, y0, y1, w = it[1].x0, it[1].y0, it[1].y1, it[1].width
-            elif (it[0] == "l" and abs(it[1].x - it[2].x) < 0.1 and abs(it[1].y - it[2].y) > 15
-                  and on_edge(it[1].y) and on_edge(it[2].y)):
+            elif (it[0] == "l" and abs(it[1].x - it[2].x) < 0.02 * sp
+                  and crosses(*sorted((it[1].y, it[2].y)))):
                 x, y0, y1, w = it[1].x, min(it[1].y, it[2].y), max(it[1].y, it[2].y), d.get("width") or 0
             else:
                 continue
@@ -311,6 +347,9 @@ def profile_kind(prof, g):
         return "gclef"
     if g in prof["bass"]:
         return "fclef"
+    for name, kind in (("cclef", "cclef"), ("percussion", "percussionclef"), ("tab", "tabclef")):
+        if g in prof.get(name, ()):
+            return kind
     return "dot" if g == prof["dot"] else None
 
 
@@ -507,14 +546,16 @@ def key_changes(items, heads, staff):
     return out
 
 
-def ledger_lines(page):
-    """Short horizontal strokes (or thin filled rectangles) that may be ledger lines: (y, x0, x1)."""
+def ledger_lines(page, sp=5):
+    """Short horizontal strokes (or thin filled rectangles) that may be ledger lines: (y, x0, x1).
+    sp: the space between two staff lines, which sets how long and thick they can be."""
     out = []
+    fits = lambda w: 0.6 * sp < w < 6 * sp
     for d in drawings(page):
         for it in d["items"]:
-            if it[0] == "l" and "s" in d["type"] and abs(it[1].y - it[2].y) < 0.1 and 3 < abs(it[1].x - it[2].x) < 30:
+            if it[0] == "l" and "s" in d["type"] and abs(it[1].y - it[2].y) < 0.1 and fits(abs(it[1].x - it[2].x)):
                 out.append((it[1].y, min(it[1].x, it[2].x), max(it[1].x, it[2].x)))
-            elif it[0] == "re" and "f" in d["type"] and it[1].height < 1.5 and 3 < it[1].width < 30:
+            elif it[0] == "re" and "f" in d["type"] and it[1].height < 0.3 * sp and fits(it[1].width):
                 out.append(((it[1].y0 + it[1].y1) / 2, it[1].x0, it[1].x1))
     return out
 
@@ -538,13 +579,13 @@ def staff_of(staves, ledgers, g):
     return j if reached(staves[j]) and not reached(st) else i
 
 
-def find_ties(page):
+def find_ties(page, sp=5):
     """Flat curves that may be ties (or slurs), as (left x, left y, right x, right y): the tips
     of each curved path. Notation programs draw them as thin filled or stroked curves."""
     out = []
     for d in drawings(page):
         r = d["rect"]
-        if r.width < 3 or r.height > r.width / 2 or not any(it[0] == "c" for it in d["items"]):
+        if r.width < 0.6 * sp or r.height > r.width / 2 or not any(it[0] == "c" for it in d["items"]):
             continue
         pts = [p for it in d["items"] if it[0] in ("c", "l") for p in it[1:]]
         left, right = min(pts, key=lambda p: p.x), max(pts, key=lambda p: p.x)
@@ -555,13 +596,13 @@ def find_ties(page):
 def find_systems(page, staves):
     """For each staff, its position in its system (0 = top staff). Staves in one system are
     joined by a vertical line at the start of the system."""
-    edges = [y for st in staves for y in (st["top"], st["bottom"])]
-    on_edge = lambda y: any(abs(y - e) < 1 for e in edges)  # not the edge of the page, say
+    on_edge = edge_test(staves)  # not the edge of the page, say
+    sp = min((st["sp"] for st in staves), default=5)
     joins = [(y0, y1) for y0, y1 in
              ((it[1].y0, it[1].y1) if it[0] == "re" else sorted((it[1].y, it[2].y))
               for d in drawings(page) for it in d["items"]
-              if (it[0] == "re" and it[1].width < 3 and it[1].height > 30)
-              or (it[0] == "l" and abs(it[1].x - it[2].x) < 0.1 and abs(it[1].y - it[2].y) > 30))
+              if (it[0] == "re" and it[1].width < 0.75 * sp and it[1].height > 6 * sp)
+              or (it[0] == "l" and abs(it[1].x - it[2].x) < 0.02 * sp and abs(it[1].y - it[2].y) > 6 * sp))
              if on_edge(y0) and on_edge(y1)]
     pos = [0] * len(staves)
     for i in range(1, len(staves)):
@@ -582,7 +623,8 @@ def analyse_page(page, carry=None):
     carry = {} if carry is None else carry
     bars = find_barlines(page, staves, [g for g in glyphs if g["g"] in NOTEHEADS])
     positions = find_systems(page, staves)
-    ties = find_ties(page)
+    usual_sp = sorted(st["sp"] for st in staves)[len(staves) // 2]
+    ties = find_ties(page, usual_sp)
     # grace and cue notes, and the accidentals of ornaments, are smaller than the usual noteheads
     sizes = sorted(g["size"] for g in glyphs if g["g"] in NOTEHEADS)
     small = lambda g: g["size"] < 0.85 * sizes[len(sizes) // 2]
@@ -595,7 +637,7 @@ def analyse_page(page, carry=None):
               or (sign := (g["g"], round(g["x"], 1), round(g["y"], 1))) not in printed and not printed.add(sign)]
 
     per_staff = [[] for _ in staves]
-    ledgers = ledger_lines(page)
+    ledgers = ledger_lines(page, usual_sp)
     for g in sorted(glyphs, key=lambda g: g["g"] not in NOTEHEADS):  # noteheads first
         if g["g"] in NOTEHEADS:
             g["staff"] = staff_of(staves, ledgers, g)
@@ -605,8 +647,8 @@ def analyse_page(page, carry=None):
             if g["g"] in CLEFS and not st["top"] - 2 * st["sp"] < g["y"] < st["bottom"] + 2 * st["sp"]:
                 continue  # the clef of something we don't read as a staff (a tablature, say)
             if g["g"] in ACCIDENTALS:  # an accidental goes with the notehead to its right
-                head = min((h for h in glyphs if h["g"] in NOTEHEADS and abs(h["y"] - g["y"]) < 1
-                            and 0 < h["x"] - g["x"] < 30), key=lambda h: h["x"], default=None)
+                head = min((h for h in glyphs if h["g"] in NOTEHEADS and abs(h["y"] - g["y"]) < 0.2 * st["sp"]
+                            and 0 < h["x"] - g["x"] < 6 * st["sp"]), key=lambda h: h["x"], default=None)
                 if head:
                     g["staff"] = head["staff"]
         per_staff[g["staff"]].append(g)
@@ -616,8 +658,10 @@ def analyse_page(page, carry=None):
         items.sort(key=lambda g: g["x"])
         lines.append((sorted(x for x, y0, y1 in bars if y0 <= staff["top"] + 1 and y1 >= staff["bottom"] - 1),
                       [g for g in items if g["g"] in NOTEHEADS]))
-    # music without barlines, as opposed to one long bar (a cadenza) on a page that has them
-    unbarred = not any(heads[0]["x"] < x < heads[-1]["x"] for bar_xs, heads in lines if heads for x in bar_xs)
+    # Music without barlines, as opposed to one long bar (a cadenza) on a page that has them, and to
+    # lines of one bar each: those have their only barline after the last note.
+    inside = any(heads[0]["x"] < x < heads[-1]["x"] for bar_xs, heads in lines if heads for x in bar_xs)
+    closed = lambda bar_xs, heads: any(x > heads[-1]["x"] for x in bar_xs)
 
     notes = []
     for i, (staff, items, pos, (bar_xs, heads)) in enumerate(zip(staves, per_staff, positions, lines)):
@@ -672,6 +716,20 @@ def analyse_page(page, carry=None):
             0 <= step_of(staff, g["y"]) <= 9 and any(0 < g["x"] - x < 2.5 * staff["sp"] for x in bar_xs)
             and not any(0 < h["x"] - g["x"] < 2 * staff["sp"] for h in heads))
 
+        # A key signature of one sign after a barline: it stands by itself, further from the first note than an
+        # accidental does, and is the first sharp (F) or flat (B), or a natural that cancels one.
+        bottom, first = None, (SHARP_ORDER[0], SHARP_ORDER[-1])
+        for g in items:
+            if g["g"] in CLEFS:
+                bottom = clef_bottom(staff, g)
+            elif g["g"] in ACCIDENTALS and bottom is not None and heads and g["x"] > heads[0]["x"] and not small(g):
+                step, alter = step_of(staff, g["y"]), ACCIDENTALS[g["g"]]
+                if ((bottom + step) % 7 in {1: first[:1], -1: first[1:], 0: first}.get(alter, ()) and 0 <= step <= 9
+                        and any(0 < g["x"] - x < 2.5 * staff["sp"] for x in bar_xs)
+                        and not any(0 < h["x"] - g["x"] < 2.5 * staff["sp"] for h in heads)
+                        and not any(o is not g and o["g"] in ACCIDENTALS and abs(o["x"] - g["x"]) < 4 * staff["sp"] for o in items)):
+                    key_sig.add(id(g))
+
         # attach each other accidental to the closest note to its right on the same line/space
         # that has none yet (two signs before two notes on one line, a ♮ and a ♭ in two voices,
         # go to them in order)
@@ -681,8 +739,12 @@ def analyse_page(page, carry=None):
                 if id(g) in key_sig:
                     g["note"] = None
                     continue
-                cands = [n for n in heads if 0 < n["x"] - g["x"] < 30 and step_of(staff, n["y"]) == g["step"]
-                         and small(n) == small(g) and "acc" not in n]
+                # close by, or further off (left of a spread chord with many accidentals) with no other note in between
+                nearest = min((h["x"] for h in heads if h["x"] > g["x"]), default=0)
+                cands = [n for n in heads if (0 < n["x"] - g["x"] < 6 * staff["sp"]
+                                              or 0 < n["x"] - g["x"] < 10 * staff["sp"] and n["x"] - nearest < 1.2 * n["w"])
+                         and step_of(staff, n["y"]) == g["step"] and small(n) == small(g) and "acc" not in n
+                         and not any(o["g"] in CLEFS and g["x"] < o["x"] < n["x"] for o in items)]
                 g["note"] = min(cands, key=lambda n: n["x"]) if cands else None
                 if g["note"] is None and (small(g) or lost(g)):
                     g["note"] = False  # of an ornament, or of a note we did not match: it changes no key
@@ -692,7 +754,7 @@ def analyse_page(page, carry=None):
         # Without barlines it is unclear how long an accidental lasts: to the end of the line,
         # or shorter (LilyPond hides barlines but still resets accidentals at them). It is kept
         # to the end of the line, but marked on notes other than one repeated straight after.
-        barless = heads and unbarred
+        barless = bool(heads) and not inside and not closed(bar_xs, heads)
         # the line's opening barline doesn't end a bar that continues from the line before
         bottom, key = None, {}
         bar_i = sum(heads[0]["x"] > x for x in bar_xs) if heads else 0
@@ -701,9 +763,12 @@ def analyse_page(page, carry=None):
         sp = staff["sp"]
         # A tie keeps a note's accidental into the next bar (and from the end of the line before).
         # It runs from just after one notehead to just before the next one on the same line/space.
-        tie_from = lambda t, n: (n["x"] - 0.3 * sp <= t[0] <= n["x"] + n["w"] + 1.2 * sp
+        # In a chord with heads on both sides of the stem, it starts after the right ones and ends before the left ones.
+        chord_end = lambda n: max(h["x"] + h["w"] for h in heads if 0 <= h["x"] - n["x"] < 1.2 * n["w"])
+        tie_from = lambda t, n: (n["x"] - 0.3 * sp <= t[0] <= chord_end(n) + 1.2 * sp
                                  and abs(t[1] - n["y"]) < 1.2 * sp)
-        tie_to = lambda t, n: n["x"] - 1.5 * sp <= t[2] <= n["x"] + 0.6 * n["w"] and abs(t[3] - n["y"]) < 1.2 * sp
+        chord_start = lambda n: min(h["x"] for h in heads if 0 <= n["x"] - h["x"] < 1.2 * n["w"])
+        tie_to = lambda t, n: chord_start(n) - 1.5 * sp <= t[2] <= n["x"] + 0.6 * n["w"] and abs(t[3] - n["y"]) < 1.2 * sp
         last_on = {}  # diatonic -> the last note on it
         tied_in = carry.get(("tie", pos), {})  # diatonic -> alteration tied over the line break
         for g in items:
@@ -724,11 +789,11 @@ def analyse_page(page, carry=None):
                 g["letter"] = diatonic % 7
                 g["alter"] = measure.get(diatonic, key.get(diatonic % 7, 0))
                 if "acc" not in g and diatonic not in measure:
-                    t = next((t for t in ties if tie_to(t, g)), None)
+                    arriving = [t for t in ties if tie_to(t, g)]  # a slur can end at the same note
                     prev = last_on.get(diatonic)
-                    if t and prev and tie_from(t, prev):
+                    if prev and any(tie_from(t, prev) for t in arriving):
                         g["alter"] = prev["alter"]
-                    elif t and diatonic in tied_in and t[0] < heads[0]["x"]:
+                    elif diatonic in tied_in and any(t[0] < heads[0]["x"] for t in arriving):
                         g["alter"] = tied_in[diatonic]
                 last_on[diatonic] = g
                 if barless and "acc" not in g and prev_chord.get(diatonic, True) \
@@ -742,7 +807,7 @@ def analyse_page(page, carry=None):
         carry[("tie", pos)] = {d: n["alter"] for d, n in last_on.items()
                                if any(tie_from(t, n) and t[2] > heads[-1]["x"] + heads[-1]["w"] for t in ties)}
         # a line with no barline after its last note ends in the middle of a bar
-        if heads and not unbarred and (not bar_xs or bar_xs[-1] < heads[-1]["x"]):
+        if heads and not barless and (not bar_xs or bar_xs[-1] < heads[-1]["x"]):
             carry[pos] = measure
         else:
             carry.pop(pos, None)

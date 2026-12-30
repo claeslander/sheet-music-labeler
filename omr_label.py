@@ -13,7 +13,6 @@ Expect ~25 s per page on a CPU.
 import argparse
 import hashlib
 import io
-import itertools
 import os
 import re
 import sys
@@ -73,40 +72,41 @@ def recognise(png):
         hm.load_and_preprocess_predictions = load
     config = Config()
     config.use_gpu_inference = False
-    voices = parse_staffs(debug, multi, image, config)
-    systems = []
-    for v, tokens in enumerate(voices):
-        staffs = [m.staffs[v] for m in multi if len(m.staffs) > v]
-        segments, cur = [], []
-        for t in tokens:
-            if t.rhythm == "newline":
-                segments.append(cur)
-                cur = []
-            else:
-                cur.append(t)
-        if cur:
-            segments.append(cur)
-        if len(segments) != len(staffs):
-            segments = match_segments(segments, staffs)
-        systems += list(zip(staffs, segments))
+    # Every staff is read by itself. Given a whole page, homr reads its staves as one long line: it drops a clef or
+    # key that repeats the one of the line before, leaves out empty staves, and on a page where one system has more
+    # staves than the others (an ossia, a third staff) the lines no longer match the staves.
+    single = []
+    for group, m in enumerate(multi):
+        for part in m.break_apart():
+            part.staffs[0].group = group  # the staves of one group sound together
+            single.append(part)
+    systems, clefs = [], {}
+    for i, part in enumerate(single):
+        staff = part.staffs[0]
+        grand = len(staff.grid[0].y) >= 10
+        tokens = read_staff(parse_staffs, debug, single, image, config, i, grand)
+        # a clef the model did not see: most likely that of the line before
+        opening = {t.position for t in tokens[:12] if t.rhythm.startswith("clef")}
+        if grand:
+            tokens = [t for half, t in clefs.items() if half not in opening] + tokens
+            clefs.update({t.position: t for t in tokens if t.rhythm.startswith("clef")})
+        systems.append((staff, tokens))
     pred = captured["pred"]
     return systems, image.shape, {"notehead": pred.notehead, "accidental": pred.clefs_keys}
 
 
-def match_segments(segments, staffs):
-    """The model's output, one segment per staff, when it skipped a staff or two: the staffs those
-    segments belong to are the ones whose notehead counts fit their note counts best. The skipped
-    staffs get no segment (they are read by geometry alone); with more missing, all of them."""
-    missing = len(staffs) - len(segments)
-    if not 0 < missing <= 2:
-        return [[] for _ in staffs]
-    notes = [sum(t.rhythm.startswith("note") for t in seg) for seg in segments]
-    heads = [len(st.get_notes()) for st in staffs]
-    best = min(itertools.combinations(range(len(staffs)), missing),
-               key=lambda skip: sum(abs(n - h) for n, h in zip(notes, [h for i, h in enumerate(heads)
-                                                                       if i not in skip])))
-    it = iter(segments)
-    return [[] if i in best else next(it) for i in range(len(staffs))]
+def read_staff(parse_staffs, debug, single, image, config, i, grand):
+    """What the model reads on staff i. homr moves all notes to the upper staff when it saw no lower clef; on a
+    grand staff they stay where the model put them."""
+    from homr.transformer import vocabulary
+
+    keep_lower = vocabulary._only_keep_lower_staff_if_there_is_a_clef
+    if grand:
+        vocabulary._only_keep_lower_staff_if_there_is_a_clef = lambda chords: chords
+    try:
+        return [t for t in parse_staffs(debug, single, image, config, i)[0] if t.rhythm != "newline"]
+    finally:
+        vocabulary._only_keep_lower_staff_if_there_is_a_clef = keep_lower
 
 
 def bottom_of(clef):
@@ -374,7 +374,7 @@ def label_page(systems, masks, key=0):
     for idx, ((staff, tokens), cs, ac) in enumerate(zip(systems, centres, acc_per_staff)):
         system_notes, key = label_system(staff, tokens, cs, [(x, y, acc_lookup[(x, y)]) for x, y in ac], key)
         for n in system_notes:
-            n["system"] = idx
+            n["system"], n["group"] = idx, getattr(staff, "group", idx)
             notes.append(n)
     return notes, key
 
@@ -530,7 +530,8 @@ def label_system(staff, tokens, centres=None, accidentals=(), key=0):
             if abs(h["step"] - tok["step"]) == 1:  # the notehead's centre was a little off: trust the model
                 h["y"] += (h["step"] - tok["step"]) * h["unit"] / 2
             # labels show no octave, so an octave apart (an 8va passage the model reads as sounding) agrees
-            h["check"] = not h.get("synthetic") and (tok["pitch"] % 7, tok["alter"]) != (geo % 7, h["geo_alter"])
+            # a note without a notehead was seen by the model only
+            h["check"] = bool(h.get("synthetic")) or (tok["pitch"] % 7, tok["alter"]) != (geo % 7, h["geo_alter"])
         else:
             h["pitch"], h["alter"], h["uncertain"] = geo, h["geo_alter"], True
         h["letter"] = h["pitch"] % 7
@@ -544,6 +545,7 @@ def apply_audiveris(notes, aud, shape):
     """Use Audiveris (a third, independent reader) on one page's notes:
     - a notehead only our geometry saw, where Audiveris has none either, is dropped (fingerings,
       hairpins and ottava lines leak into homr's notehead mask; Audiveris classifies them);
+    - a note the model read where we found no notehead is unmarked when Audiveris reads that note there;
     - a note marked only because the model and our geometry disagree by one accidental step
       (e.g. ♮ against ♯) is unmarked when Audiveris reads exactly what the model read. On the test
       piece the model was right in all of those cases; other disagreements stay marked."""
@@ -556,7 +558,7 @@ def apply_audiveris(notes, aud, shape):
         if a is None and "tok" not in n:
             continue
         if (n.get("check") and a and (a["letter"], a["alter"]) == (n["pitch"] % 7, n["alter"])
-                and n["geo_pitch"] % 7 == n["pitch"] % 7 and abs(n["geo_alter"] - n["alter"]) == 1):
+                and n["geo_pitch"] % 7 == n["pitch"] % 7 and (n.get("synthetic") or abs(n["geo_alter"] - n["alter"]) == 1)):
             n["check"] = False
         out.append(n)
     return out

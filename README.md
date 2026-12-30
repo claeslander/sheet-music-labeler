@@ -106,7 +106,7 @@ It reads a small test PDF, and a small test score like a scan (downloading the O
 
 The back arrow on the left of the bar (or Esc) returns to the start screen, which lists your scores: open one, remove one, add more, or download them all.
 
-For a scan, the bar (and the top of page 1 in the PDF) says how many notes are marked orange: check those, the app is not sure about them (see below). Hover over the orange line on page 1 to remove it from the PDF. A PDF from notation software only gets orange marks in music without barlines (see [Limits](#limits)).
+For a scan, the bar (and the top of page 1 in the PDF) says how many notes are marked orange: check those, the app is not sure about them (see below). Hover over the orange line on page 1 to remove it from the PDF. A PDF from notation software only gets orange marks on lines without any barline (see [Limits](#limits)).
 
 ## Use the command line
 
@@ -200,6 +200,7 @@ Before reading, uneven light (a photo, a shadow, a yellowed page) is evened out,
 - `install.sh`: the Linux installer
 - `requirements.txt`, `requirements.lock`: the direct dependencies, and the exact tested versions of everything
 - `tests/selftest.py`, `tests/test_score.pdf` (from `tests/test_score.musicxml`), `tests/fur_elise.png`: the end-to-end check the installer runs
+- `tests/test_cases.py`: small scores (`tests/cases_list.py`, engraved with LilyPond into `tests/cases/`) for things the exact reader once got wrong, each read at two staff sizes and six print sizes. The self test runs it too
 
 ## License
 
